@@ -17,6 +17,8 @@ body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(saf
 </head>
 <body>
 <style>
+html,body,body *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+button{touch-action:manipulation}
 header{display:flex;gap:8px;align-items:center;padding:8px 10px;flex-wrap:wrap}
 #stat{margin-right:auto;font-variant-numeric:tabular-nums;font-weight:600}
 button,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:7px 12px}
@@ -60,7 +62,7 @@ canvas{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user
 </div>
 <script>
 const $=id=>document.getElementById(id),cv=$('c'),ctx=cv.getContext('2d'),img=new Image();
-let n=6,P=[],order=[],W=0,H=0,S=0,bx=0,by=0,u=0,dpr=1,drag=null,anim=null,secs=0,running=false,won=false;
+let queued=false,n=6,P=[],order=[],W=0,H=0,S=0,bx=0,by=0,u=0,dpr=1,drag=null,anim=null,secs=0,running=false,won=false;
 
 function edge(p,ax,ay,bx_,by_,s,rev){
   // s: +1/-1 bump direction, 0 flat. Points are defined in canonical direction a->b.
@@ -89,6 +91,7 @@ function render(){
   const m=u*.3,full=u*n;
   for(const q of P){
     q.path=shape(q.c,q.r);
+    if(q.bmp)q.bmp.width=0;
     const o=document.createElement('canvas');o.width=o.height=Math.ceil((u+2*m)*dpr);
     const g=o.getContext('2d');g.scale(dpr,dpr);g.translate(m,m);
     g.save();g.clip(q.path);g.drawImage(img,-q.c*u,-q.r*u,full,full);g.restore();
@@ -210,7 +213,8 @@ function at(x,y){
 }
 const xy=e=>{const b=cv.getBoundingClientRect();return[e.clientX-b.left,e.clientY-b.top]};
 cv.addEventListener('pointerdown',e=>{
-  if(drag)return;
+  if(!e.isPrimary)return;
+  if(drag)release(); // the last lift never arrived: finish that move first
   const [x,y]=xy(e),q=at(x,y);if(!q){draw();return}
   drag={g:q.g,x,y,id:e.pointerId};running=true;
   order=order.filter(i=>P[i].g!=q.g).concat(order.filter(i=>P[i].g==q.g));
@@ -220,17 +224,23 @@ cv.addEventListener('pointermove',e=>{
   if(!drag||e.pointerId!=drag.id)return;
   const [x,y]=xy(e);
   for(const q of P)if(q.g==drag.g){q.x+=(x-drag.x)/S;q.y+=(y-drag.y)/S}
-  drag.x=x;drag.y=y;draw();
+  drag.x=x;drag.y=y;
+  if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;draw()})}
 });
-function drop(e){
-  if(!drag||e.pointerId!=drag.id)return;
+function drop(e){if(drag&&e.pointerId==drag.id)release()}
+function release(){
+  if(!drag)return;
   const g=drag.g;drag=null;
   clamp(P.find(q=>q.g==g));
   const before=P.map(q=>[q.x,q.y]),moved=new Set(P.filter(q=>q.g==g));
   if(snap(g))animate(before,moved,g);
   draw();stat();check();
 }
-cv.addEventListener('pointerup',drop);cv.addEventListener('pointercancel',drop);
+for(const type of['pointerup','pointercancel','lostpointercapture'])cv.addEventListener(type,drop);
+addEventListener('blur',release);document.addEventListener('visibilitychange',()=>{if(document.hidden)release()});
+// stop Safari starting a selection, callout or zoom from a press on the board
+for(const type of['touchstart','touchmove','touchend'])cv.addEventListener(type,e=>e.preventDefault(),{passive:false});
+for(const type of['selectstart','contextmenu','dragstart'])document.addEventListener(type,e=>e.preventDefault());
 function snap(g){
   const tol=Math.max(6,u*.09)/S, // px: edges must practically touch
     near=(a,x,y)=>Math.hypot(a.x-x,a.y-y)<tol;
@@ -378,7 +388,7 @@ function boot(d){
       n=d.n;seed=d.seed;secs=d.secs;running=d.running;$('size').value=n;build();
       stopShow();d.P.forEach((s,i)=>Object.assign(P[i],s));order=d.order;layout();stat();check();
     }else{start();$('film').className='on';$('film').style.display='block';$('start').hidden=false}
-    new ResizeObserver(()=>{layout();if(won)ctx.drawImage(img,bx,by,S,S)}).observe($('stage'));
+    new ResizeObserver(()=>{const b=$('stage').getBoundingClientRect();if(b.width==W&&b.height==H)return;layout();if(won)ctx.drawImage(img,bx,by,S,S)}).observe($('stage'));
   };
   img.src='puzzle.jpg';
 }
