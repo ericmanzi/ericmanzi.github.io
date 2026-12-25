@@ -43,7 +43,6 @@ canvas{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user
 </style>
 <header>
  <span id="stat">0:00</span>
- <select id="size" aria-label="Number of pieces"><option value="3">9 pieces</option><option value="4">16 pieces</option><option value="5">25 pieces</option><option value="6" selected>36 pieces</option></select>
  <button id="reset">Shuffle</button>
 </header>
 <div id="stage"><canvas id="c"></canvas>
@@ -62,13 +61,24 @@ canvas{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user
 const $=id=>document.getElementById(id),cv=$('c'),ctx=cv.getContext('2d'),img=new Image();
 let n=6,P=[],order=[],W=0,H=0,S=0,bx=0,by=0,u=0,dpr=1,drag=null,anim=null,secs=0,running=false,won=false;
 
-function edge(p,ax,ay,bx_,by_,s,rev){
-  // s: +1/-1 bump direction, 0 flat. Points are defined in canonical direction a->b.
-  const dx=bx_-ax,dy=by_-ay,pt=(t,h)=>[ax+dx*t+dy*h*s,ay+dy*t-dx*h*s];
-  if(!s){const e=rev?[ax,ay]:[bx_,by_];p.lineTo(...e);return}
-  let q=[[0,0],[.34,0],[.43,-.02],[.40,.06],[.32,.14],[.34,.23],[.50,.23],[.66,.23],[.68,.14],[.60,.06],[.57,-.02],[.66,0],[1,0]].map(a=>pt(...a));
-  if(rev)q.reverse();
-  for(let i=1;i<q.length;i+=3)p.bezierCurveTo(...q[i],...q[i+1],...q[i+2]);
+// Three boxes on the diagonal are cut into single cells that all share one shape,
+// so only the sudoku itself says where each number goes.
+const SOL=['861539742','495271386','273846951','647318529','382795164','519462837','936184275','158627493','724953618'];
+const BOXES=[0,4,8],CELLS=81;
+const isSolve=(cx,cy)=>BOXES.includes(Math.floor(cy/3)*3+Math.floor(cx/3)); // cell coords
+const bigSolve=(c,r)=>isSolve(c*1.5|0,r*1.5|0);                            // jigsaw-piece coords
+const boxOrigin=b=>[b%3*3,Math.floor(b/3)*3];
+let k=0,solved={},flashBad=null,note='';
+
+// one knob from a to b; s=1 bulges up on a rightward line, right on a downward one
+function knob(ax,ay,qx,qy,s){
+  const dx=qx-ax,dy=qy-ay;
+  return [[0,0],[.34,0],[.43,-.02],[.40,.06],[.32,.14],[.34,.23],[.50,.23],[.66,.23],[.68,.14],[.60,.06],[.57,-.02],[.66,0],[1,0]]
+    .map(([t,h])=>[ax+dx*t+dy*h*s,ay+dy*t-dx*h*s]);
+}
+function trace(p,pts,rev){
+  if(rev)pts=[...pts].reverse();
+  for(let i=1;i<pts.length;i+=3)p.bezierCurveTo(...pts[i],...pts[i+1],...pts[i+2]);
 }
 let hs=[],vs=[];
 function cuts(seed){
@@ -76,98 +86,165 @@ function cuts(seed){
   hs=[];vs=[];
   for(let i=0;i<=n;i++){hs.push([]);vs.push([]);for(let j=0;j<n;j++){const flat=i==0||i==n;hs[i].push(flat?0:r());vs[i].push(flat?0:r())}}
 }
+// half of a solve box's side: three cell knobs, split at the middle one
+function boxSide(x0,y0,dx,dy,half){
+  let pts=[];
+  for(let i=0;i<3;i++)pts=pts.concat(knob(x0+dx*k*i,y0+dy*k*i,x0+dx*k*(i+1),y0+dy*k*(i+1),1).slice(i?1:0));
+  return half?pts.slice(18):pts.slice(0,19);
+}
+// lattice corner; the one halfway along a box side sits on that side's knob
+function vert(i,j){
+  let x=i*u,y=j*u;
+  if(j%2&&i%2==0&&(i&&bigSolve(i-1,j)||i<n&&bigSolve(i,j)))x+=.23*k;
+  if(i%2&&j%2==0&&(j&&bigSolve(i,j-1)||j<n&&bigSolve(i,j)))y-=.23*k;
+  return[x,y];
+}
 function shape(c,r){
-  const p=new Path2D(),s=u;
-  p.moveTo(0,0);
-  edge(p,0,0,s,0,hs[r][c],false);
-  edge(p,s,0,s,s,vs[c+1][r],false);
-  edge(p,0,s,s,s,hs[r+1][c],true);
-  edge(p,0,0,0,s,vs[c][r],true);
+  const p=new Path2D(),ox=c*u,oy=r*u,loc=([x,y])=>[x-ox,y-oy];
+  const bx0=(c>>1)*2*u,by0=(r>>1)*2*u;
+  // each side in canonical direction (rightward or downward), then walked clockwise
+  const side=(v1,v2,sign,rev,nc,nr,along,line)=>{
+    let pts=null;
+    if(nc>=0&&nr>=0&&nc<n&&nr<n&&bigSolve(nc,nr)){
+      pts=along=='h'?boxSide((nc>>1)*2*u,line,1,0,c%2):boxSide(line,(nr>>1)*2*u,0,1,r%2);
+    }else if(sign)pts=knob(...v1,...v2,sign);
+    if(pts)trace(p,pts.map(loc),rev);
+    else p.lineTo(...loc(rev?v1:v2));
+  };
+  p.moveTo(...loc(vert(c,r)));
+  side(vert(c,r),vert(c+1,r),hs[r][c],false,c,r-1,'h',oy);
+  side(vert(c+1,r),vert(c+1,r+1),vs[c+1][r],false,c+1,r,'v',ox+u);
+  side(vert(c,r+1),vert(c+1,r+1),hs[r+1][c],true,c,r+1,'h',oy+u);
+  side(vert(c,r),vert(c,r+1),vs[c][r],true,c-1,r,'v',ox);
   p.closePath();return p;
 }
+function cellShape(){
+  const p=new Path2D();p.moveTo(0,0);
+  trace(p,knob(0,0,k,0,1));trace(p,knob(k,0,k,k,1));
+  trace(p,knob(0,k,k,k,1),true);trace(p,knob(0,0,0,k,1),true);
+  p.closePath();return p;
+}
+const size=q=>q.d?k:u;
+function bitmap(path,sz,paint){
+  const m=sz*.3,o=document.createElement('canvas');o.width=o.height=Math.ceil((sz+2*m)*dpr);
+  const g=o.getContext('2d');g.scale(dpr,dpr);g.translate(m,m);
+  g.save();g.clip(path);paint(g);g.restore();
+  g.lineWidth=1.2;g.strokeStyle='rgba(20,20,40,.55)';g.stroke(path);
+  return o;
+}
 function render(){
-  const m=u*.3,full=u*n;
+  // the picture with the solve boxes wiped, so no neighbouring piece gives a digit away
+  const iw=img.naturalWidth,clean=document.createElement('canvas');clean.width=clean.height=iw;
+  const c=clean.getContext('2d');c.drawImage(img,0,0,iw,iw);c.fillStyle='#fdfdfe';
+  for(const b of BOXES){const [x,y]=boxOrigin(b);c.fillRect(x*iw/9,y*iw/9,iw/3,iw/3)}
+  const full=u*n,cp=cellShape();
   for(const q of P){
-    q.path=shape(q.c,q.r);
-    const o=document.createElement('canvas');o.width=o.height=Math.ceil((u+2*m)*dpr);
-    const g=o.getContext('2d');g.scale(dpr,dpr);g.translate(m,m);
-    g.save();g.clip(q.path);g.drawImage(img,-q.c*u,-q.r*u,full,full);g.restore();
-    g.lineWidth=1.2;g.strokeStyle='rgba(20,20,40,.55)';g.stroke(q.path);
-    q.bmp=o;
+    if(q.d){
+      q.path=cp;
+      q.bmp=bitmap(cp,k,g=>{
+        g.fillStyle='#fdfdfe';g.fillRect(-k,-k,3*k,3*k);
+        g.fillStyle='#22386f';g.font='500 '+k*.62+'px Roboto,system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';
+        g.fillText(q.d,k/2,k*.54);
+      });
+    }else{
+      q.path=shape(q.c,q.r);
+      q.bmp=bitmap(q.path,u,g=>g.drawImage(clean,-q.c*u,-q.r*u,full,full));
+    }
   }
 }
-const pos=q=>[bx+q.c*u+q.x*S,by+q.r*u+q.y*S]; // x,y = offset from home, in board units
+// big pieces: x,y is the offset from home. cell tiles: x,y is the position on the board. Both in board widths.
+const pos=q=>q.d?[bx+q.x*S,by+q.y*S]:[bx+q.c*u+q.x*S,by+q.r*u+q.y*S];
 const calm=matchMedia('(prefers-reduced-motion:reduce)');
 const DUR=550,SLIDE=.22;
 function animate(before,moved,g){
   if(calm.matches)return;
   const set=new Set(P.filter(q=>q.g==g)),seams=[];
   for(const a of moved)for(const b of set)
-    if(!moved.has(b)&&Math.abs(a.c-b.c)+Math.abs(a.r-b.r)==1)seams.push([(a.c+b.c)/2+.5,(a.r+b.r)/2+.5,a.x,a.y]);
-  if(!seams.length)for(const a of moved)seams.push([a.c+.5,a.r+.5,a.x,a.y]);
+    if(!a.d&&!moved.has(b)&&Math.abs(a.c-b.c)+Math.abs(a.r-b.r)==1)seams.push([((a.c+b.c)/2+.5)/n+a.x,((a.r+b.r)/2+.5)/n+a.y]);
+  if(!seams.length)for(const a of moved){const [x,y]=pos(a);seams.push([(x-bx+size(a)/2)/S,(y-by+size(a)/2)/S])}
   const from=new Map(P.map((q,i)=>[q,[before[i][0]-q.x,before[i][1]-q.y]]));
-  const me=anim={set,seams,from,t0:performance.now(),t:0};
+  run({set,seams,from});
+}
+function run(a){
+  const me=anim={set:new Set(),seams:[],from:new Map(),...a,t0:performance.now(),t:0};
   const tick=now=>{
     if(anim!==me)return;
-    me.t=Math.max(0,(now-me.t0)/DUR);
+    me.t=Math.max(0,(now-me.t0)/(me.box!=null?DUR*2:DUR));
     if(me.t>=1)anim=null;
     draw();
-    if(anim)requestAnimationFrame(tick);else if(won)ctx.drawImage(img,bx,by,S,S);
+    if(anim)requestAnimationFrame(tick);
   };
   draw();requestAnimationFrame(tick);
 }
 function sparkle(p){
-  for(const [c,r,x,y] of anim.seams){
-    const cx=bx+c*u+x*S,cy=by+r*u+y*S;
+  for(const [fx,fy] of anim.seams){
+    const cx=bx+fx*S,cy=by+fy*S;
     for(let i=0;i<8;i++){
-      const an=i*Math.PI/4+c+r,d=u*(.12+.5*(1-(1-p)*(1-p)));
+      const an=i*Math.PI/4+fx*9,d=u*(.12+.5*(1-(1-p)*(1-p)));
       ctx.fillStyle=i%2?'#e05a96':'#f4b53f';ctx.globalAlpha=1-p;
       ctx.beginPath();ctx.arc(cx+Math.cos(an)*d,cy+Math.sin(an)*d,Math.max(2.5,u*.08*(1-p*.6)),0,7);ctx.fill();
     }
   }
   ctx.globalAlpha=1;
 }
+function drawPiece(q,p,mx,my){
+  let [x,y]=pos(q);const m=size(q)*.3,lit=anim&&anim.set.has(q);
+  ctx.save();
+  if(lit){
+    const e=1-Math.min(1,anim.t/SLIDE)**2,[fx,fy]=anim.from.get(q);
+    x+=fx*S*e;y+=fy*S*e;
+    const z=1+.1/Math.sqrt(anim.set.size)*Math.sin(Math.PI*Math.min(1,p*1.8));
+    ctx.translate(mx,my);ctx.scale(z,z);ctx.translate(-mx,-my);
+  }
+  if(!q.lock&&!q.slot){ctx.shadowColor='rgba(0,0,0,.3)';const up=drag&&drag.g==q.g;ctx.shadowBlur=up?16:5;ctx.shadowOffsetY=up?7:2}
+  ctx.drawImage(q.bmp,x-m,y-m,q.bmp.width/dpr,q.bmp.height/dpr);
+  if(lit&&p>0){
+    ctx.shadowColor='#ff5fa8';ctx.shadowBlur=14;ctx.shadowOffsetY=0;
+    ctx.globalAlpha=1-p;ctx.strokeStyle='#ff5fa8';ctx.lineWidth=2.5;ctx.translate(x,y);ctx.stroke(q.path);
+  }
+  ctx.restore();
+}
+function boxRect(b){const [x,y]=boxOrigin(b);return[bx+x*S/9,by+y*S/9,S/3,S/3]}
 function draw(){
   ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+  if(won&&!anim){ctx.drawImage(img,bx,by,S,S);return}
   ctx.fillStyle='rgba(128,110,90,.14)';ctx.fillRect(bx,by,S,S);
+  // empty cells of the sudoku boxes
+  ctx.strokeStyle='rgba(128,110,90,.45)';ctx.lineWidth=1;
+  for(const b of BOXES){
+    const [x,y]=boxRect(b);
+    for(let i=0;i<9;i++)ctx.strokeRect(x+i%3*S/9+1.5,y+Math.floor(i/3)*S/9+1.5,S/9-3,S/9-3);
+  }
   ctx.strokeStyle='rgba(128,110,90,.6)';ctx.setLineDash([6,5]);ctx.strokeRect(bx,by,S,S);ctx.setLineDash([]);
-  const m=u*.3;
-  // p runs 0..1 after the slide, driving the pop, glow and sparkles
   const p=anim?Math.max(0,(anim.t-SLIDE)/(1-SLIDE)):0;
   let mx=0,my=0;
-  if(anim){for(const q of anim.set){const [x,y]=pos(q);mx+=x+u/2;my+=y+u/2}mx/=anim.set.size;my/=anim.set.size}
-  for(const i of order){
-    const q=P[i];let [x,y]=pos(q);
-    const lit=anim&&anim.set.has(q);
-    ctx.save();
-    if(lit){
-      const k=1-Math.min(1,anim.t/SLIDE)**2,[fx,fy]=anim.from.get(q);
-      x+=fx*S*k;y+=fy*S*k;
-      const z=1+.1/Math.sqrt(anim.set.size)*Math.sin(Math.PI*Math.min(1,p*1.8));
-      ctx.translate(mx,my);ctx.scale(z,z);ctx.translate(-mx,-my);
-    }
-    if(!q.lock){ctx.shadowColor='rgba(0,0,0,.3)';const up=drag&&drag.g==q.g;ctx.shadowBlur=up?16:5;ctx.shadowOffsetY=up?7:2}
-    ctx.drawImage(q.bmp,x-m,y-m,q.bmp.width/dpr,q.bmp.height/dpr);
-    if(lit&&p>0){
-      ctx.shadowColor='#ff5fa8';ctx.shadowBlur=14;ctx.shadowOffsetY=0;
-      ctx.globalAlpha=1-p;ctx.strokeStyle='#ff5fa8';ctx.lineWidth=2.5;ctx.translate(x,y);ctx.stroke(q.path);
-    }
-    ctx.restore();
+  if(anim&&anim.set.size){for(const q of anim.set){const [x,y]=pos(q);mx+=x+size(q)/2;my+=y+size(q)/2}mx/=anim.set.size;my/=anim.set.size}
+  const settled=q=>q.lock||q.slot;
+  for(const i of order)if(settled(P[i]))drawPiece(P[i],p,mx,my);
+  // a solved box turns back into the real picture
+  for(const b of BOXES)if(solved[b]){
+    const [x,y,w,h]=boxRect(b),iw=img.naturalWidth,[cx,cy]=boxOrigin(b),fresh=anim&&anim.box==b;
+    ctx.globalAlpha=fresh?Math.min(1,anim.t*2):1;
+    ctx.drawImage(img,cx*iw/9,cy*iw/9,iw/3,iw/3,x,y,w,h);ctx.globalAlpha=1;
+    if(fresh){ctx.save();ctx.globalAlpha=1-anim.t;ctx.strokeStyle='#ff5fa8';ctx.shadowColor='#ff5fa8';ctx.shadowBlur=18;ctx.lineWidth=4;ctx.strokeRect(x,y,w,h);ctx.restore()}
   }
-  if(anim&&p>0)sparkle(p);
+  for(const i of order)if(!settled(P[i]))drawPiece(P[i],p,mx,my);
+  if(flashBad!=null){ctx.strokeStyle='#d0354a';ctx.lineWidth=4;ctx.strokeRect(...boxRect(flashBad))}
+  if(won&&!anim)ctx.drawImage(img,bx,by,S,S);
+  if(anim&&(p>0||anim.box!=null))sparkle(anim.box!=null?anim.t:p);
 }
 function layout(){
   const b=$('stage').getBoundingClientRect();W=b.width;H=b.height;dpr=Math.min(devicePixelRatio||1,3);
   cv.width=W*dpr;cv.height=H*dpr;cv.style.width=W+'px';cv.style.height=H+'px';
   if(W>H*1.1){S=Math.min(H*.86,W*.52);bx=(W-S)/2;by=(H-S)/2}
   else{S=Math.min(W*.94,H*.62);bx=(W-S)/2;by=S*.04+6}
-  u=S/n;
+  u=S/n;k=S/9;
   if(P.length){render();P.forEach(clamp);draw()}
 }
 function clamp(q){
-  if(q.lock)return;
-  const [x,y]=pos(q),m=u*.1;
-  const nx=Math.min(Math.max(x,-m),W-u+m),ny=Math.min(Math.max(y,-m),H-u+m);
+  if(q.lock||q.slot)return;
+  const [x,y]=pos(q),z=size(q),m=z*.1;
+  const nx=Math.min(Math.max(x,-m),W-z+m),ny=Math.min(Math.max(y,-m),H-z+m);
   // move the whole group together
   const dx=(nx-x)/S,dy=(ny-y)/S;
   if(dx||dy)for(const p of P)if(p.g==q.g){p.x+=dx;p.y+=dy}
@@ -175,34 +252,38 @@ function clamp(q){
 function scatter(){
   const ids=[...P.keys()].sort(()=>Math.random()-.5),land=W>H*1.1;
   const areas=land?[[0,0,bx,H],[bx+S,0,W-bx-S,H]]:[[0,by+S+6,W,H-by-S-6]];
-  const k=ids.length,cols=Math.ceil(Math.sqrt(k/areas.length*(areas[0][2]/Math.max(areas[0][3],1))))||1,rows=Math.ceil(k/areas.length/cols);
+  const count=ids.length,cols=Math.ceil(Math.sqrt(count/areas.length*(areas[0][2]/Math.max(areas[0][3],1))))||1,rows=Math.ceil(count/areas.length/cols);
   ids.forEach((id,i)=>{
-    const q=P[id],z=areas[i%areas.length],j=Math.floor(i/areas.length),pad=u*.24,a=[z[0]+pad,z[1],z[2]-2*pad,z[3]-pad];
+    const q=P[id],z=size(q),o=areas[i%areas.length],j=Math.floor(i/areas.length),pad=z*.24,a=[o[0]+pad,o[1],o[2]-2*pad,o[3]-pad];
     const fx=cols>1?(j%cols)/(cols-1):.5,fy=rows>1?Math.floor(j/cols)/(rows-1):.5;
-    const x=a[0]+fx*Math.max(a[2]-u,0)+(Math.random()-.5)*u*.2,y=a[1]+fy*Math.max(a[3]-u,0)+(Math.random()-.5)*u*.2;
-    q.x=(x-bx-q.c*u)/S;q.y=(y-by-q.r*u)/S;clamp(q);
+    const x=a[0]+fx*Math.max(a[2]-z,0)+(Math.random()-.5)*z*.2,y=a[1]+fy*Math.max(a[3]-z,0)+(Math.random()-.5)*z*.2;
+    q.x=(x-bx-(q.d?0:q.c*u))/S;q.y=(y-by-(q.d?0:q.r*u))/S;clamp(q);
   });
-  order=ids;
+  order=ids.sort((i,j)=>!!P[i].d-!!P[j].d); // number tiles on top
 }
 let seed=1;
 function build(){
-  cuts(seed);P=[];
-  for(let r=0;r<n;r++)for(let c=0;c<n;c++)P.push({c,r,x:0,y:0,g:r*n+c,lock:false});
+  cuts(seed);P=[];solved={};flashBad=null;note='';
+  for(let r=0;r<n;r++)for(let c=0;c<n;c++)if(!bigSolve(c,r))P.push({c,r,x:0,y:0,g:P.length,lock:false});
+  for(const b of BOXES){const [cx,cy]=boxOrigin(b);for(let i=0;i<9;i++)P.push({d:+SOL[cy+Math.floor(i/3)][cx+i%3],x:0,y:0,g:P.length,lock:false,slot:null})}
   order=[...P.keys()];
 }
 function start(){
   seed=1+Math.floor(Math.random()*1e9);secs=0;running=false;won=false;anim=null;stopShow();
   build();layout();scatter();draw();stat();
 }
+const placed=()=>P.filter(q=>q.lock).length;
 function stat(){
   const t=Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0');
-  $('stat').textContent=t+' · '+P.filter(q=>q.lock).length+'/'+P.length;return t;
+  $('stat').textContent=t+' · '+(note||placed()+'/'+P.length);return t;
 }
 setInterval(()=>{if(running&&!won&&!document.hidden){secs++;stat()}},1000);
 
 function at(x,y){
-  for(let k=order.length-1;k>=0;k--){
-    const q=P[order[k]];if(q.lock)continue;
+  const settled=q=>q.lock||q.slot;
+  // same stacking as on screen: loose pieces above settled ones
+  for(const loose of[true,false])for(let j=order.length-1;j>=0;j--){
+    const q=P[order[j]];if(q.lock||!settled(q)!=loose)continue;
     const [px,py]=pos(q);
     ctx.setTransform(1,0,0,1,0,0);
     if(ctx.isPointInPath(q.path,x-px,y-py))return q;
@@ -210,8 +291,9 @@ function at(x,y){
 }
 const xy=e=>{const b=cv.getBoundingClientRect();return[e.clientX-b.left,e.clientY-b.top]};
 cv.addEventListener('pointerdown',e=>{
-  if(drag)return;
+  if(drag||won)return;
   const [x,y]=xy(e),q=at(x,y);if(!q){draw();return}
+  if(q.d)q.slot=null;
   drag={g:q.g,x,y,id:e.pointerId};running=true;
   order=order.filter(i=>P[i].g!=q.g).concat(order.filter(i=>P[i].g==q.g));
   cv.setPointerCapture(e.pointerId);draw();
@@ -225,12 +307,44 @@ cv.addEventListener('pointermove',e=>{
 function drop(e){
   if(!drag||e.pointerId!=drag.id)return;
   const g=drag.g;drag=null;
-  clamp(P.find(q=>q.g==g));
+  const lead=P.find(q=>q.g==g);clamp(lead);
   const before=P.map(q=>[q.x,q.y]),moved=new Set(P.filter(q=>q.g==g));
-  if(snap(g))animate(before,moved,g);
+  if(lead.d){if(seat(lead)){animate(before,moved,g);judge(lead.slot)}}
+  else if(snap(g))animate(before,moved,g);
   draw();stat();check();
 }
 cv.addEventListener('pointerup',drop);cv.addEventListener('pointercancel',drop);
+const tileAt=(cx,cy)=>P.find(q=>q.slot&&q.slot[0]==cx&&q.slot[1]==cy);
+// is there something in place at this cell for a tile to join onto?
+function filled(cx,cy){
+  if(cx<0||cy<0||cx>8||cy>8)return false;
+  if(isSolve(cx,cy))return !!tileAt(cx,cy);
+  // a 1.5-cell jigsaw piece covering any part of this cell
+  return P.some(q=>!q.d&&q.lock&&q.c*1.5<cx+1&&(q.c+1)*1.5>cx&&q.r*1.5<cy+1&&(q.r+1)*1.5>cy);
+}
+// a tile takes any free cell it connects to, right number or not
+function seat(q){
+  const tol=Math.max(7,k*.22);
+  const cx=Math.round(q.x*9),cy=Math.round(q.y*9);
+  if(cx<0||cy<0||cx>8||cy>8||!isSolve(cx,cy)||tileAt(cx,cy))return false;
+  if(Math.hypot(q.x*S-cx*k,q.y*S-cy*k)>tol)return false;
+  const corner=(cx==0||cx==8)&&(cy==0||cy==8);
+  if(!corner&&![[1,0],[-1,0],[0,1],[0,-1]].some(([i,j])=>filled(cx+i,cy+j)))return false;
+  q.x=cx/9;q.y=cy/9;q.slot=[cx,cy];
+  if(navigator.vibrate)navigator.vibrate(15);
+  return true;
+}
+function judge([cx,cy]){
+  const b=Math.floor(cy/3)*3+Math.floor(cx/3),[ox,oy]=boxOrigin(b),tiles=[];
+  for(let i=0;i<9;i++){const q=tileAt(ox+i%3,oy+Math.floor(i/3));if(!q)return;tiles.push(q)}
+  if(tiles.every(q=>q.d==SOL[q.slot[1]][q.slot[0]])){
+    tiles.forEach(q=>q.lock=true);solved[b]=true;
+    run({box:b,seams:[[(ox+1.5)/9,(oy+1.5)/9]]});
+  }else{
+    flashBad=b;note='that box isn’t right yet';
+    setTimeout(()=>{flashBad=null;note='';stat();draw()},1800);
+  }
+}
 function snap(g){
   const tol=Math.max(6,u*.09)/S, // px: edges must practically touch
     near=(a,x,y)=>Math.hypot(a.x-x,a.y-y)<tol;
@@ -243,7 +357,7 @@ function snap(g){
   while(again){
     again=false;
     for(const a of mine()){
-      const b=P.find(b=>b.g!=g&&Math.abs(a.c-b.c)+Math.abs(a.r-b.r)==1&&near(a,b.x,b.y));
+      const b=P.find(b=>!b.d&&b.g!=g&&Math.abs(a.c-b.c)+Math.abs(a.r-b.r)==1&&near(a,b.x,b.y));
       if(!b)continue;
       const lock=a.lock||b.lock,og=b.g;
       move(b.x,b.y);P.forEach(q=>{if(q.g==og)q.g=g});
@@ -251,18 +365,16 @@ function snap(g){
       hit=again=true;break;
     }
   }
-  // locked pieces sit underneath, loose ones on top
-  order.sort((i,j)=>P[j].lock-P[i].lock);
   if(hit&&navigator.vibrate)navigator.vibrate(15);
   return hit;
 }
 function check(){
-  // a fully joined puzzle slides home
-  if(won||!P.every(q=>q.g==P[0].g))return;
-  P.forEach(q=>{q.x=q.y=0;q.lock=true});won=true;draw();
-  $('result').textContent=P.length+' pieces in '+stat();
-  const round=seed;setTimeout(()=>{if(round!=seed||!won)return;ctx.drawImage(img,bx,by,S,S);finale()},2400);
+  if(won||!P.every(q=>q.lock))return;
+  won=true;running=false;draw();
+  $('result').textContent='solved in '+stat();
+  const round=seed;setTimeout(()=>{if(round!=seed||!won)return;draw();finale()},2400);
 }
+
 // ---- story screens: the intro and the finale ----
 let show=null;
 const rnd=(a,b)=>a+Math.random()*(b-a);
@@ -363,26 +475,25 @@ function play(scenes,isFinale){
   me.skip=()=>{if(isFinale)me.t=scenes.slice(0,-1).reduce((a,x)=>a+x[0],0);else stopShow()};
   me.raf=requestAnimationFrame(frame);
 }
-const finale=()=>{$('result').textContent=P.length+' pieces in '+stat();play(outro(),true)};
+const finale=()=>{$('result').textContent='solved in '+stat();play(outro(),true)};
 $('start').onclick=()=>play(intro(),false);
 $('skip').onclick=()=>show&&show.skip();
 $('close').onclick=closeShow;
 $('replay').onclick=finale;
-$('size').onchange=e=>{n=+e.target.value;start()};
 $('encore').onclick=finale;
 $('reset').onclick=$('again').onclick=start;
 
 function boot(d){
   img.onload=()=>{
-    if(d&&d.P){
-      n=d.n;seed=d.seed;secs=d.secs;running=d.running;$('size').value=n;build();
+    if(d&&d.v==2){
+      seed=d.seed;secs=d.secs;running=d.running;build();solved=d.solved;
       stopShow();d.P.forEach((s,i)=>Object.assign(P[i],s));order=d.order;layout();stat();check();
     }else{start();$('film').className='on';$('film').style.display='block';$('start').hidden=false}
-    new ResizeObserver(()=>{layout();if(won)ctx.drawImage(img,bx,by,S,S)}).observe($('stage'));
+    new ResizeObserver(()=>layout()).observe($('stage'));
   };
   img.src='puzzle.jpg';
 }
-window.claude?.hot?.snapshot?.(()=>!$('start').hidden?{}:({n,seed,secs,running,order,P:P.map(({x,y,g,lock})=>({x,y,g,lock}))}));
+window.claude?.hot?.snapshot?.(()=>!$('start').hidden?{}:({v:2,seed,secs,running,order,solved,P:P.map(({x,y,g,lock,slot})=>({x,y,g,lock,slot}))}));
 window.claude?.hot?.ready?window.claude.hot.ready(boot):boot(window.claude?.hot?.data??{});
 </script>
 </body>
