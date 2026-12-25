@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Sudoku Jigsaw</title>
+<meta name="robots" content="noindex">
+<style>
+:root{--bg:#f6efe4;--ink:#22304f;--pink:#c9558a;--card:#fffaf3;--line:#d9ccb8}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1a22;--ink:#eee8f4;--pink:#f08cbb;--card:#282632;--line:#46425a}}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{display:flex;gap:8px;align-items:center;padding:8px 10px;flex-wrap:wrap}
+#stat{margin-right:auto;font-variant-numeric:tabular-nums;font-weight:600}
+button,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:7px 12px}
+#stage{flex:1;min-height:0;position:relative}
+canvas{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+#win{position:absolute;left:12px;right:12px;bottom:14px;margin:auto;max-width:360px;background:var(--card);border:2px solid var(--pink);border-radius:18px;padding:14px;text-align:center;display:none}
+#win b{display:block;font-size:20px;color:var(--pink);margin-bottom:4px}
+#win button{margin-top:10px}
+.heart{position:absolute;bottom:-30px;color:var(--pink);pointer-events:none;animation:up linear forwards}
+@keyframes up{to{transform:translateY(-105vh) rotate(20deg);opacity:0}}
+</style>
+<header>
+ <span id="stat">0:00</span>
+ <select id="size" aria-label="Number of pieces"><option value="3">9 pieces</option><option value="4">16 pieces</option><option value="5" selected>25 pieces</option><option value="6">36 pieces</option></select>
+ <button id="reset">Shuffle</button>
+</header>
+<div id="stage"><canvas id="c"></canvas>
+ <div id="win" role="status"><b>Solved ♥</b><span id="result"></span><br><button id="again">Play again</button></div>
+</div>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),ctx=cv.getContext('2d'),img=new Image();
+let n=5,P=[],order=[],W=0,H=0,S=0,bx=0,by=0,u=0,dpr=1,drag=null,anim=null,secs=0,running=false,won=false;
+
+function edge(p,ax,ay,bx_,by_,s,rev){
+  // s: +1/-1 bump direction, 0 flat. Points are defined in canonical direction a->b.
+  const dx=bx_-ax,dy=by_-ay,pt=(t,h)=>[ax+dx*t+dy*h*s,ay+dy*t-dx*h*s];
+  if(!s){const e=rev?[ax,ay]:[bx_,by_];p.lineTo(...e);return}
+  let q=[[0,0],[.34,0],[.43,-.02],[.40,.06],[.32,.14],[.34,.23],[.50,.23],[.66,.23],[.68,.14],[.60,.06],[.57,-.02],[.66,0],[1,0]].map(a=>pt(...a));
+  if(rev)q.reverse();
+  for(let i=1;i<q.length;i+=3)p.bezierCurveTo(...q[i],...q[i+1],...q[i+2]);
+}
+let hs=[],vs=[];
+function cuts(seed){
+  let x=seed;const r=()=>((x=(x*16807)%2147483647)&1024?1:-1);
+  hs=[];vs=[];
+  for(let i=0;i<=n;i++){hs.push([]);vs.push([]);for(let j=0;j<n;j++){const flat=i==0||i==n;hs[i].push(flat?0:r());vs[i].push(flat?0:r())}}
+}
+function shape(c,r){
+  const p=new Path2D(),s=u;
+  p.moveTo(0,0);
+  edge(p,0,0,s,0,hs[r][c],false);
+  edge(p,s,0,s,s,vs[c+1][r],false);
+  edge(p,0,s,s,s,hs[r+1][c],true);
+  edge(p,0,0,0,s,vs[c][r],true);
+  p.closePath();return p;
+}
+function render(){
+  const m=u*.3,full=u*n;
+  for(const q of P){
+    q.path=shape(q.c,q.r);
+    const o=document.createElement('canvas');o.width=o.height=Math.ceil((u+2*m)*dpr);
+    const g=o.getContext('2d');g.scale(dpr,dpr);g.translate(m,m);
+    g.save();g.clip(q.path);g.drawImage(img,-q.c*u,-q.r*u,full,full);g.restore();
+    g.lineWidth=1.2;g.strokeStyle='rgba(20,20,40,.55)';g.stroke(q.path);
+    q.bmp=o;
+  }
+}
+const pos=q=>[bx+q.c*u+q.x*S,by+q.r*u+q.y*S]; // x,y = offset from home, in board units
+const calm=matchMedia('(prefers-reduced-motion:reduce)');
+const DUR=550,SLIDE=.22;
+function animate(before,moved,g){
+  if(calm.matches)return;
+  const set=new Set(P.filter(q=>q.g==g)),seams=[];
+  for(const a of moved)for(const b of set)
+    if(!moved.has(b)&&Math.abs(a.c-b.c)+Math.abs(a.r-b.r)==1)seams.push([(a.c+b.c)/2+.5,(a.r+b.r)/2+.5,a.x,a.y]);
+  if(!seams.length)for(const a of moved)seams.push([a.c+.5,a.r+.5,a.x,a.y]);
+  const from=new Map(P.map((q,i)=>[q,[before[i][0]-q.x,before[i][1]-q.y]]));
+  const me=anim={set,seams,from,t0:performance.now(),t:0};
+  const tick=now=>{
+    if(anim!==me)return;
+    me.t=Math.max(0,(now-me.t0)/DUR);
+    if(me.t>=1)anim=null;
+    draw();
+    if(anim)requestAnimationFrame(tick);else if(won)ctx.drawImage(img,bx,by,S,S);
+  };
+  draw();requestAnimationFrame(tick);
+}
+function sparkle(p){
+  for(const [c,r,x,y] of anim.seams){
+    const cx=bx+c*u+x*S,cy=by+r*u+y*S;
+    for(let i=0;i<8;i++){
+      const an=i*Math.PI/4+c+r,d=u*(.12+.5*(1-(1-p)*(1-p)));
+      ctx.fillStyle=i%2?'#e05a96':'#f4b53f';ctx.globalAlpha=1-p;
+      ctx.beginPath();ctx.arc(cx+Math.cos(an)*d,cy+Math.sin(an)*d,Math.max(2.5,u*.08*(1-p*.6)),0,7);ctx.fill();
+    }
+  }
+  ctx.globalAlpha=1;
+}
+function draw(){
+  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+  ctx.fillStyle='rgba(128,110,90,.14)';ctx.fillRect(bx,by,S,S);
+  ctx.strokeStyle='rgba(128,110,90,.6)';ctx.setLineDash([6,5]);ctx.strokeRect(bx,by,S,S);ctx.setLineDash([]);
+  const m=u*.3;
+  // p runs 0..1 after the slide, driving the pop, glow and sparkles
+  const p=anim?Math.max(0,(anim.t-SLIDE)/(1-SLIDE)):0;
+  let mx=0,my=0;
+  if(anim){for(const q of anim.set){const [x,y]=pos(q);mx+=x+u/2;my+=y+u/2}mx/=anim.set.size;my/=anim.set.size}
+  for(const i of order){
+    const q=P[i];let [x,y]=pos(q);
+    const lit=anim&&anim.set.has(q);
+    ctx.save();
+    if(lit){
+      const k=1-Math.min(1,anim.t/SLIDE)**2,[fx,fy]=anim.from.get(q);
+      x+=fx*S*k;y+=fy*S*k;
+      const z=1+.1/Math.sqrt(anim.set.size)*Math.sin(Math.PI*Math.min(1,p*1.8));
+      ctx.translate(mx,my);ctx.scale(z,z);ctx.translate(-mx,-my);
+    }
+    if(!q.lock){ctx.shadowColor='rgba(0,0,0,.3)';const up=drag&&drag.g==q.g;ctx.shadowBlur=up?16:5;ctx.shadowOffsetY=up?7:2}
+    ctx.drawImage(q.bmp,x-m,y-m,q.bmp.width/dpr,q.bmp.height/dpr);
+    if(lit&&p>0){
+      ctx.shadowColor='#ff5fa8';ctx.shadowBlur=14;ctx.shadowOffsetY=0;
+      ctx.globalAlpha=1-p;ctx.strokeStyle='#ff5fa8';ctx.lineWidth=2.5;ctx.translate(x,y);ctx.stroke(q.path);
+    }
+    ctx.restore();
+  }
+  if(anim&&p>0)sparkle(p);
+}
+function layout(){
+  const b=$('stage').getBoundingClientRect();W=b.width;H=b.height;dpr=Math.min(devicePixelRatio||1,3);
+  cv.width=W*dpr;cv.height=H*dpr;cv.style.width=W+'px';cv.style.height=H+'px';
+  if(W>H*1.1){S=Math.min(H*.86,W*.52);bx=(W-S)/2;by=(H-S)/2}
+  else{S=Math.min(W*.94,H*.62);bx=(W-S)/2;by=S*.04+6}
+  u=S/n;
+  if(P.length){render();P.forEach(clamp);draw()}
+}
+function clamp(q){
+  if(q.lock)return;
+  const [x,y]=pos(q),m=u*.1;
+  const nx=Math.min(Math.max(x,-m),W-u+m),ny=Math.min(Math.max(y,-m),H-u+m);
+  // move the whole group together
+  const dx=(nx-x)/S,dy=(ny-y)/S;
+  if(dx||dy)for(const p of P)if(p.g==q.g){p.x+=dx;p.y+=dy}
+}
+function scatter(){
+  const ids=[...P.keys()].sort(()=>Math.random()-.5),land=W>H*1.1;
+  const areas=land?[[0,0,bx,H],[bx+S,0,W-bx-S,H]]:[[0,by+S+6,W,H-by-S-6]];
+  const k=ids.length,cols=Math.ceil(Math.sqrt(k/areas.length*(areas[0][2]/Math.max(areas[0][3],1))))||1,rows=Math.ceil(k/areas.length/cols);
+  ids.forEach((id,i)=>{
+    const q=P[id],z=areas[i%areas.length],j=Math.floor(i/areas.length),pad=u*.24,a=[z[0]+pad,z[1],z[2]-2*pad,z[3]-pad];
+    const fx=cols>1?(j%cols)/(cols-1):.5,fy=rows>1?Math.floor(j/cols)/(rows-1):.5;
+    const x=a[0]+fx*Math.max(a[2]-u,0)+(Math.random()-.5)*u*.2,y=a[1]+fy*Math.max(a[3]-u,0)+(Math.random()-.5)*u*.2;
+    q.x=(x-bx-q.c*u)/S;q.y=(y-by-q.r*u)/S;clamp(q);
+  });
+  order=ids;
+}
+let seed=1;
+function build(){
+  cuts(seed);P=[];
+  for(let r=0;r<n;r++)for(let c=0;c<n;c++)P.push({c,r,x:0,y:0,g:r*n+c,lock:false});
+  order=[...P.keys()];
+}
+function start(){
+  seed=1+Math.floor(Math.random()*1e9);secs=0;running=false;won=false;anim=null;$('win').style.display='none';
+  build();layout();scatter();draw();stat();
+}
+function stat(){
+  const t=Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0');
+  $('stat').textContent=t+' · '+P.filter(q=>q.lock).length+'/'+P.length;return t;
+}
+setInterval(()=>{if(running&&!won&&!document.hidden){secs++;stat()}},1000);
+
+function at(x,y){
+  for(let k=order.length-1;k>=0;k--){
+    const q=P[order[k]];if(q.lock)continue;
+    const [px,py]=pos(q);
+    ctx.setTransform(1,0,0,1,0,0);
+    if(ctx.isPointInPath(q.path,x-px,y-py))return q;
+  }
+}
+const xy=e=>{const b=cv.getBoundingClientRect();return[e.clientX-b.left,e.clientY-b.top]};
+cv.addEventListener('pointerdown',e=>{
+  if(drag)return;
+  const [x,y]=xy(e),q=at(x,y);if(!q){draw();return}
+  drag={g:q.g,x,y,id:e.pointerId};running=true;
+  order=order.filter(i=>P[i].g!=q.g).concat(order.filter(i=>P[i].g==q.g));
+  cv.setPointerCapture(e.pointerId);draw();
+});
+cv.addEventListener('pointermove',e=>{
+  if(!drag||e.pointerId!=drag.id)return;
+  const [x,y]=xy(e);
+  for(const q of P)if(q.g==drag.g){q.x+=(x-drag.x)/S;q.y+=(y-drag.y)/S}
+  drag.x=x;drag.y=y;draw();
+});
+function drop(e){
+  if(!drag||e.pointerId!=drag.id)return;
+  const g=drag.g;drag=null;
+  clamp(P.find(q=>q.g==g));
+  const before=P.map(q=>[q.x,q.y]),moved=new Set(P.filter(q=>q.g==g));
+  if(snap(g))animate(before,moved,g);
+  draw();stat();check();
+}
+cv.addEventListener('pointerup',drop);cv.addEventListener('pointercancel',drop);
+function snap(g){
+  const tol=Math.max(6,u*.09)/S, // px: edges must practically touch
+    near=(a,x,y)=>Math.hypot(a.x-x,a.y-y)<tol;
+  let hit=false,again=true;
+  const mine=()=>P.filter(q=>q.g==g);
+  const move=(x,y)=>mine().forEach(q=>{q.x=x;q.y=y});
+  // only a corner piece (or a block holding one) can anchor to the board
+  const corner=q=>(q.c==0||q.c==n-1)&&(q.r==0||q.r==n-1);
+  if(mine().some(corner)&&near(mine()[0],0,0)){move(0,0);mine().forEach(q=>q.lock=true);hit=true}
+  while(again){
+    again=false;
+    for(const a of mine()){
+      const b=P.find(b=>b.g!=g&&Math.abs(a.c-b.c)+Math.abs(a.r-b.r)==1&&near(a,b.x,b.y));
+      if(!b)continue;
+      const lock=a.lock||b.lock,og=b.g;
+      move(b.x,b.y);P.forEach(q=>{if(q.g==og)q.g=g});
+      if(lock)mine().forEach(q=>{q.lock=true;q.x=0;q.y=0});
+      hit=again=true;break;
+    }
+  }
+  // locked pieces sit underneath, loose ones on top
+  order.sort((i,j)=>P[j].lock-P[i].lock);
+  if(hit&&navigator.vibrate)navigator.vibrate(15);
+  return hit;
+}
+function check(){
+  // a fully joined puzzle slides home
+  if(won||!P.every(q=>q.g==P[0].g))return;
+  P.forEach(q=>{q.x=q.y=0;q.lock=true});won=true;draw();
+  $('result').textContent=P.length+' pieces in '+stat();
+  setTimeout(()=>{ctx.drawImage(img,bx,by,S,S);$('win').style.display='block';hearts()},650);
+}
+function hearts(){
+  for(let i=0;i<28;i++){
+    const h=document.createElement('span');h.className='heart';h.textContent='♥';
+    h.style.cssText='left:'+Math.random()*95+'%;font-size:'+(14+Math.random()*22)+'px;animation-duration:'+(3+Math.random()*3)+'s;animation-delay:'+Math.random()*1.5+'s';
+    $('stage').appendChild(h);setTimeout(()=>h.remove(),8000);
+  }
+}
+$('size').onchange=e=>{n=+e.target.value;start()};
+$('reset').onclick=$('again').onclick=start;
+
+function boot(d){
+  img.onload=()=>{
+    if(d&&d.P){
+      n=d.n;seed=d.seed;secs=d.secs;running=d.running;$('size').value=n;build();
+      d.P.forEach((s,i)=>Object.assign(P[i],s));order=d.order;layout();stat();check();
+    }else start();
+    new ResizeObserver(()=>{layout();if(won)ctx.drawImage(img,bx,by,S,S)}).observe($('stage'));
+  };
+  img.src='puzzle.jpg';
+}
+window.claude?.hot?.snapshot?.(()=>({n,seed,secs,running,order,P:P.map(({x,y,g,lock})=>({x,y,g,lock}))}));
+window.claude?.hot?.ready?window.claude.hot.ready(boot):boot(window.claude?.hot?.data??{});
+</script>
+</body>
+</html>
