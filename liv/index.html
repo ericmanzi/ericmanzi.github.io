@@ -21,23 +21,33 @@ header{display:flex;gap:8px;align-items:center;padding:8px 10px;flex-wrap:wrap}
 button,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:7px 12px}
 #stage{flex:1;min-height:0;position:relative}
 canvas{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
-#win{position:absolute;left:12px;right:12px;bottom:14px;margin:auto;max-width:360px;background:var(--card);border:2px solid var(--pink);border-radius:18px;padding:14px;text-align:center;display:none}
-#win b{display:block;font-size:20px;color:var(--pink);margin-bottom:4px}
-#win button{margin-top:10px}
-.heart{position:absolute;bottom:-30px;color:var(--pink);pointer-events:none;animation:up linear forwards}
-@keyframes up{to{transform:translateY(-105vh) rotate(20deg);opacity:0}}
+#win{position:absolute;left:10px;right:10px;bottom:12px;margin:auto;max-width:380px;background:var(--card);border-radius:22px;padding:18px 14px 14px;text-align:center;display:none;z-index:3;border:3px double var(--gold);box-shadow:0 0 0 4px var(--card),0 0 0 6px var(--pink),0 10px 34px rgba(0,0,0,.25);animation:rise .9s cubic-bezier(.2,1.5,.4,1)}
+#win.side{left:auto;right:8px;margin:0;bottom:30%}
+:root{--gold:#c8962e}
+@keyframes rise{from{transform:translateY(60px) scale(.7);opacity:0}}
+#greet{font:italic 700 clamp(30px,10vw,44px)/1.15 "Snell Roundhand","Dancing Script",Georgia,serif;margin-bottom:6px}
+#greet span{display:inline-block;color:#c0243c;text-shadow:0 1px 0 #fff3,0 0 14px rgba(232,180,70,.75);animation:drop .7s cubic-bezier(.2,1.7,.4,1) both,bob 2.4s ease-in-out infinite}
+#greet span:nth-child(even){color:#1f7a46}
+#greet.plain span{color:var(--pink)}
+#greet i{display:inline-block;width:.3em}
+@keyframes drop{from{transform:translateY(-40px) rotate(-30deg) scale(.2);opacity:0}}
+@keyframes bob{50%{translate:0 -4px}}
+.rule{color:var(--gold);letter-spacing:6px;margin:2px 0 8px}
+#win button{margin:10px 4px 0}
+#fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2;display:none}
 </style>
 <header>
  <span id="stat">0:00</span>
- <select id="size" aria-label="Number of pieces"><option value="3">9 pieces</option><option value="4">16 pieces</option><option value="5" selected>25 pieces</option><option value="6">36 pieces</option></select>
+ <select id="size" aria-label="Number of pieces"><option value="3">9 pieces</option><option value="4">16 pieces</option><option value="5">25 pieces</option><option value="6" selected>36 pieces</option></select>
  <button id="reset">Shuffle</button>
 </header>
 <div id="stage"><canvas id="c"></canvas>
- <div id="win" role="status"><b>Solved ♥</b><span id="result"></span><br><button id="again">Play again</button></div>
+ <div id="win" role="status"><div id="greet"></div><div class="rule">❦ ♥ ❦</div><span id="result"></span><br><button id="encore">Encore ✨</button><button id="again">Play again</button></div>
 </div>
+<canvas id="fx" aria-hidden="true"></canvas>
 <script>
 const $=id=>document.getElementById(id),cv=$('c'),ctx=cv.getContext('2d'),img=new Image();
-let n=5,P=[],order=[],W=0,H=0,S=0,bx=0,by=0,u=0,dpr=1,drag=null,anim=null,secs=0,running=false,won=false;
+let n=6,P=[],order=[],W=0,H=0,S=0,bx=0,by=0,u=0,dpr=1,drag=null,anim=null,secs=0,running=false,won=false;
 
 function edge(p,ax,ay,bx_,by_,s,rev){
   // s: +1/-1 bump direction, 0 flat. Points are defined in canonical direction a->b.
@@ -168,7 +178,7 @@ function build(){
   order=[...P.keys()];
 }
 function start(){
-  seed=1+Math.floor(Math.random()*1e9);secs=0;running=false;won=false;anim=null;$('win').style.display='none';
+  seed=1+Math.floor(Math.random()*1e9);secs=0;running=false;won=false;anim=null;stopShow();
   build();layout();scatter();draw();stat();
 }
 function stat(){
@@ -238,16 +248,144 @@ function check(){
   if(won||!P.every(q=>q.g==P[0].g))return;
   P.forEach(q=>{q.x=q.y=0;q.lock=true});won=true;draw();
   $('result').textContent=P.length+' pieces in '+stat();
-  setTimeout(()=>{ctx.drawImage(img,bx,by,S,S);$('win').style.display='block';hearts()},650);
+  const round=seed;setTimeout(()=>{if(round!=seed||!won)return;ctx.drawImage(img,bx,by,S,S);finale()},650);
 }
-function hearts(){
-  for(let i=0;i<28;i++){
-    const h=document.createElement('span');h.className='heart';h.textContent='♥';
-    h.style.cssText='left:'+Math.random()*95+'%;font-size:'+(14+Math.random()*22)+'px;animation-duration:'+(3+Math.random()*3)+'s;animation-delay:'+Math.random()*1.5+'s';
-    $('stage').appendChild(h);setTimeout(()=>h.remove(),8000);
+// ---- finale ----
+let show=null;
+const rnd=(a,b)=>a+Math.random()*(b-a),pick=a=>a[Math.random()*a.length|0];
+const isXmas=()=>{const d=new Date();return d.getMonth()==11&&d.getDate()==25};
+function greet(text,plain){
+  const g=$('greet');g.className=plain?'plain':'';g.textContent='';g.setAttribute('aria-label',text);
+  let k=0;
+  for(const [w,word] of text.split(' ').entries()){
+    if(w)g.append(document.createElement('i'),' ');
+    const box=document.createElement('b');box.style.whiteSpace='nowrap';
+    for(const ch of word){const e=document.createElement('span');e.textContent=ch;e.style.animationDelay=(.3+k*.09)+'s,'+(1.6+k*.12)+'s';box.append(e);k++}
+    g.append(box);
   }
 }
+function heartPath(g,x,y,r){
+  g.beginPath();g.moveTo(x,y+r*.8);
+  g.bezierCurveTo(x-r*1.5,y-r*.2,x-r*.6,y-r*1.2,x,y-r*.35);
+  g.bezierCurveTo(x+r*.6,y-r*1.2,x+r*1.5,y-r*.2,x,y+r*.8);g.fill();
+}
+function flake(g,x,y,r,a){
+  g.lineWidth=Math.max(1,r*.18);g.beginPath();
+  for(let i=0;i<6;i++){
+    const t=a+i*Math.PI/3,c=Math.cos(t),s=Math.sin(t);
+    g.moveTo(x,y);g.lineTo(x+c*r,y+s*r);
+    for(const d of[-.7,.7]){g.moveTo(x+c*r*.55,y+s*r*.55);g.lineTo(x+c*r*.55+Math.cos(t+d)*r*.35,y+s*r*.55+Math.sin(t+d)*r*.35)}
+  }
+  g.stroke();
+}
+function star(g,x,y,r,a){
+  g.beginPath();
+  for(let i=0;i<8;i++){const t=a+i*Math.PI/4,d=i%2?r*.28:r;g.lineTo(x+Math.cos(t)*d,y+Math.sin(t)*d)}
+  g.fill();
+}
+function stopShow(){
+  if(show)cancelAnimationFrame(show.raf);
+  show=null;$('fx').style.display=$('win').style.display='none';
+}
+function finale(){
+  stopShow();
+  const xmas=isXmas(),win=$('win');
+  greet(xmas?'Merry Christmas':'You did it',!xmas);
+  win.classList.toggle('side',W>H*1.1);
+  if(W>H*1.1)win.style.width=Math.max(220,(W-S)/2-16)+'px';else win.style.width='';
+  win.style.display='block';
+  if(calm.matches)return;
+  const f=$('fx'),g=f.getContext('2d');f.style.display='block';
+  const me=show={raf:0};
+  const colors=xmas?['#e23b4e','#2fa862','#f4b53f','#ff7ab6','#8ecbff']:['#ff5fa8','#f4b53f','#b07cff','#5fc8ff','#ff7a70'];
+  let rockets=[],sparks=[],fall=[],nextRocket=0,nextFall=0,last=0,t=0,big=0;
+  function burst(x,y,heart){
+    const col=pick(colors),col2=pick(colors),k=heart?64:56,sp=rnd(120,190);
+    for(let i=0;i<k;i++){
+      const a=i/k*Math.PI*2;let vx,vy;
+      if(heart){vx=16*Math.sin(a)**3/16*sp;vy=-(13*Math.cos(a)-5*Math.cos(2*a)-2*Math.cos(3*a)-Math.cos(4*a))/16*sp}
+      else{const v=sp*(i%2?1:.55);vx=Math.cos(a)*v;vy=Math.sin(a)*v}
+      sparks.push({x,y,vx,vy,c:i%2||heart?col:col2,life:rnd(1.4,2.1),age:0,heart});
+    }
+  }
+  function frame(now){
+    if(show!==me)return;
+    const dt=last?Math.min(.05,(now-last)/1000):0;last=now;t+=dt;
+    const w=innerWidth,h=innerHeight,d=Math.min(devicePixelRatio||1,2);
+    if(f.width!=Math.round(w*d)||f.height!=Math.round(h*d)){f.width=Math.round(w*d);f.height=Math.round(h*d)}
+    g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);
+    const r=cv.getBoundingClientRect(),x0=r.left+bx,y0=r.top+by;
+
+    // golden light sweeping across the finished picture
+    const sw=(t%4.5)/1.6;
+    if(sw<1){
+      g.save();g.beginPath();g.rect(x0,y0,S,S);g.clip();
+      const cx=x0-S*.5+sw*S*2,gr=g.createLinearGradient(cx-70,y0,cx+70,y0+60);
+      gr.addColorStop(0,'rgba(255,230,160,0)');gr.addColorStop(.5,'rgba(255,240,190,.55)');gr.addColorStop(1,'rgba(255,230,160,0)');
+      g.fillStyle=gr;g.fillRect(x0,y0,S,S);g.restore();
+    }
+    // gilded double frame that draws itself, then a ring of twinkling lights
+    const grow=Math.min(1,t/1.8),per=S*4+32;
+    g.setLineDash([per*grow,per]);g.strokeStyle='#d9a93a';g.lineWidth=3;g.shadowColor='#ffd76a';g.shadowBlur=12;
+    g.strokeRect(x0-4,y0-4,S+8,S+8);g.lineWidth=1;g.strokeRect(x0-9,y0-9,S+18,S+18);
+    g.setLineDash([]);g.shadowBlur=0;
+    const per4=40;
+    for(let i=0;i<per4*grow;i++){
+      const u4=i/per4*4,side=u4|0,v=(u4-side)*(S+8);
+      const [lx,ly]=[[x0-4+v,y0-4],[x0+S+4,y0-4+v],[x0+S+4-v,y0+S+4],[x0-4,y0+S+4-v]][side];
+      const tw=.55+.45*Math.sin(t*5-i*.9);
+      g.fillStyle=g.shadowColor=colors[i%3];g.shadowBlur=6+10*tw;g.globalAlpha=.45+.55*tw;
+      g.beginPath();g.arc(lx,ly,3+1.6*tw,0,7);g.fill();
+    }
+    g.shadowBlur=0;g.globalAlpha=1;
+    g.fillStyle='#ffe08a';
+    for(const [i,[px,py]] of [[x0-6,y0-6],[x0+S+6,y0-6],[x0+S+6,y0+S+6],[x0-6,y0+S+6]].entries())
+      if(grow==1)star(g,px,py,13+4*Math.sin(t*3+i*2),t*.7);
+
+    // fireworks: busy for 25 seconds, then an occasional one
+    nextRocket-=dt;
+    if(nextRocket<=0){
+      nextRocket=t<25?rnd(.3,.75):rnd(2.5,4);
+      const x=rnd(.1,.9)*w;rockets.push({x,y:h+10,tx:x+rnd(-40,40),ty:rnd(.08,.7)*h,p:0,heart:++big%4==0,c:pick(colors)});
+    }
+    rockets=rockets.filter(k=>{
+      k.p+=dt/.8;const e=1-(1-Math.min(k.p,1))**2,x=k.x+(k.tx-k.x)*e,y=k.y+(k.ty-k.y)*e;
+      g.strokeStyle=k.c;g.lineWidth=2.5;g.beginPath();g.moveTo(x,y);g.lineTo(x-(k.tx-k.x)*.04,y+34*(1-e)+4);g.stroke();
+      if(k.p<1)return true;
+      burst(x,y,k.heart);return false;
+    });
+    sparks=sparks.filter(p=>{
+      p.age+=dt;if(p.age>p.life)return false;
+      const drag=Math.exp(-1.6*dt);p.vx*=drag;p.vy=p.vy*drag+45*dt;p.x+=p.vx*dt;p.y+=p.vy*dt;
+      const a=1-p.age/p.life;
+      g.globalAlpha=a*(a<.4&&Math.random()<.4?.3:1);g.fillStyle=g.strokeStyle=p.c;
+      if(p.heart)heartPath(g,p.x,p.y,3.5+2*a);
+      else{g.lineWidth=2.2*a+.6;g.beginPath();g.moveTo(p.x,p.y);g.lineTo(p.x-p.vx*.07,p.y-p.vy*.07);g.stroke()}
+      return true;
+    });
+    // drifting hearts, stars and (at Christmas) snow
+    nextFall-=dt;
+    if(nextFall<=0){
+      nextFall=t<25?.07:.22;
+      const kind=pick(xmas?['flake','flake','flake','heart','star']:['heart','heart','star']);
+      fall.push({kind,x:rnd(0,w),y:-20,r:rnd(5,12),v:rnd(45,100),ph:rnd(0,7),c:kind=='flake'?pick(['#9cc7ee','#c5e2fa','#7fb0dd']):kind=='star'?'#f4b53f':pick(['#ff5fa8','#e8457f','#ff8fc0'])});
+    }
+    fall=fall.filter(p=>{
+      p.y+=p.v*dt;const x=p.x+Math.sin(t*1.5+p.ph)*22;
+      g.globalAlpha=.85;g.fillStyle=g.strokeStyle=p.c;
+      if(p.kind=='flake')flake(g,x,p.y,p.r,t*.8+p.ph);else if(p.kind=='star')star(g,x,p.y,p.r,t*2+p.ph);else heartPath(g,x,p.y,p.r*.8);
+      return p.y<h+20;
+    });
+    g.globalAlpha=1;
+    me.raf=requestAnimationFrame(frame);
+  }
+  // opening volley around the picture
+  const r=cv.getBoundingClientRect();
+  for(const [fx,fy,hrt] of [[.5,.5,true],[.1,.1],[.9,.1],[.1,.9],[.9,.9]])burst(r.left+bx+fx*S,r.top+by+fy*S,hrt);
+  me.raf=requestAnimationFrame(frame);
+}
 $('size').onchange=e=>{n=+e.target.value;start()};
+$('encore').onclick=finale;
 $('reset').onclick=$('again').onclick=start;
 
 function boot(d){
